@@ -244,7 +244,7 @@ function subMonth(s){ const [y,m,d]=s.split('-').map(Number); const t=new Date(D
 const fmt1 = n => Number(n).toLocaleString('id-ID',{maximumFractionDigits:1});
 const r1 = n => Math.round(n*10)/10;
 const daysBetween = (a,b) => Math.round((new Date(b+'T00:00:00Z')-new Date(a+'T00:00:00Z'))/86400000);
-const TIER_LABEL = {E:'Sudah Expired (hari ini)', C:'Expired (sisa umur <1 bln stlh akhir data)', U:'Tersisa (belum pasti, sisa umur >1 bln)', S:'Habis Terpakai', X:'Rejected (tdk terpakai)', D:'Kurang Stok (Perlu Purchase)'};
+const TIER_LABEL = {E:'Sudah Expired (awal simulasi)', C:'Expired (proyeksi, stok tersisa)', U:'Tersisa (ED setelah periode)', S:'Habis Terpakai', X:'Rejected (tdk terpakai)', D:'Kurang Stok (Perlu Purchase)'};
 const ACT_TAG = {P:['Perlu Purchasing','C'], PP:['Purchasing + QC','C'], M:['Pantau QC','U']};
 const rank = {D:4,E:3,C:3,U:2,X:2,S:1};
 const rank2 = c => ({P:3,PP:3,M:1}[c]||0);
@@ -277,12 +277,13 @@ function compute(stock, cons, S, mats, plans, leadTimes){
     pool.forEach(p=>{ p.remaining=Number(p.r.qty); p.used=0; p.p1=null; p.p2=null; p.th=p.r.exp_date?subMonth(p.r.exp_date):null; });
     let unmet=0,u1=null,u2=null; const series=consBy[code]||{};
     const D={n:[],m:[],a0:[],a1:[],qr:[],rk:[]};
-    const availNow=day=>pool.reduce((s,p)=>s+(p.avail<=day?p.remaining:0),0);
+    const usable=(p,day)=>p.avail<=day&&(!p.r.exp_date||p.r.exp_date>=day);
+    const availNow=day=>pool.reduce((s,p)=>s+(usable(p,day)?p.remaining:0),0);
     dates.forEach(day=>{
       let dem=series[day]||0; const need=dem; const a0=availNow(day);
       if(dem>0){
         for(const p of pool){
-          if(dem<=0) break; if(p.avail>day||p.remaining<=0) continue;
+          if(dem<=0) break; if(!usable(p,day)||p.remaining<=0) continue;
           const t=Math.min(p.remaining,dem); p.remaining-=t; p.used+=t; dem-=t;
           if(!p.p1) p.p1=day; p.p2=day;
         }
@@ -296,7 +297,7 @@ function compute(stock, cons, S, mats, plans, leadTimes){
     pool.forEach(p=>{
       if(p.r.plannedInbound) return;
       const exp=p.r.exp_date, th=subMonth(exp), rem=p.remaining; let tier;
-      if(exp<cutoff) tier='E'; else if(rem>0.01&&th<=dataEnd) tier='C'; else if(rem>0.01) tier='U'; else tier='S';
+      if(rem<=0.01) tier='S'; else if(exp<cutoff) tier='E'; else if(exp<=dataEnd) tier='C'; else tier='U';
       batches.push({c:code,b:p.r.batch,m:p.r.manufacturer,i:p.r.inbound_date,e:exp,t:th,qe:p.r.qc_estimated_release_date,qa:p.r.qc_release_actual_date,q:Number(p.r.qty),u:r1(p.used),r:r1(rem),tier,st:p.st,p1:p.p1,p2:p.p2});
     });
     rej.forEach(r=>batches.push({c:code,b:r.batch,m:r.manufacturer,i:r.inbound_date,e:r.exp_date,t:subMonth(r.exp_date),q:Number(r.qty),u:0,r:r1(Number(r.qty)),tier:'X',st:'X',p1:null,p2:null}));
@@ -327,7 +328,7 @@ function setLabels(){
   $('asofTxt').innerHTML=`Rencana pemakaian <b>${P1}</b> s.d <b>${P2}</b>`;
   $('noteMovingIntro').innerHTML=`Sisa stok per batch diproyeksikan dengan simulasi harian <b>FEFO</b> (expired tercepat dipakai lebih dulu) atas rencana pemakaian ${P1} s.d ${P2}.`;
   $('noteShort').innerHTML=`Batch <b>QUARANTINE</b> dan inbound rencana dihitung tersedia untuk kebutuhan pada <b>tanggal inbound + lead time QC material</b>. Tanggal inbound sendiri hanya menambah posisi gudang. Batch <b>REJECTED</b> tidak pernah dialokasikan; batch expired juga dikecualikan.`;
-  $('noteCalc').innerHTML=`<b>Cara hitung:</b> setiap hari, rencana pemakaian dialokasikan FEFO ke batch yang telah tersedia. RELEASED tersedia sejak ${A}; QUARANTINE dan inbound rencana tersedia secara proyeksi pada estimasi release QC (inbound + lead time per material). Kolom <b>H-1</b> = 1 bulan sebelum expired. <span class="badge C" style="padding:1px 6px">Expired</span> = masih ada sisa @${B} dan sisa umur simpan setelahnya &lt;1 bulan. <span class="badge U" style="padding:1px 6px">Tersisa</span> = masih ada sisa @${B}, sisa umur &gt;1 bulan (belum pasti). <span class="badge S" style="padding:1px 6px">Habis Terpakai</span> = sisa 0. Baris <b>"(Belum ada batch)"</b> bersisa minus = kekurangan pasokan yang tidak tertampung batch manapun.`;
+  $('noteCalc').innerHTML=`<b>Cara hitung:</b> setiap hari, rencana pemakaian dialokasikan FEFO hanya ke batch yang tersedia dan belum melewati tanggal ED. RELEASED tersedia sejak ${A}; QUARANTINE dan inbound rencana tersedia secara proyeksi pada estimasi release QC (inbound + lead time per material). Kolom <b>H-1</b> = 1 bulan sebelum ED. <span class="badge C" style="padding:1px 6px">Expired</span> = masih ada stok ketika ED terlewati dalam periode rencana hingga ${B}; stok itu tidak dipakai untuk kebutuhan setelah ED. <span class="badge U" style="padding:1px 6px">Tersisa</span> = stok tersisa dengan ED setelah periode rencana. <span class="badge S" style="padding:1px 6px">Habis Terpakai</span> = sisa 0. Baris <b>"(Belum ada batch)"</b> bersisa minus = kebutuhan yang tidak tertutup stok layak pakai.`;
   $('footerTxt').textContent=`Sumber: ${S.stock_file||'-'} & ${S.consumption_file||'-'} · Terakhir diperbarui ${new Date(S.updated_at).toLocaleString('id-ID')}`;
 }
 function render(){
@@ -344,7 +345,7 @@ function render(){
   }).join('')||'<tr><td colspan="7" style="color:var(--muted)">Tidak ada material dengan kekurangan stok.</td></tr>';
   const tb=$('matBody'); tb.innerHTML='';
   mats.sort((a,b)=>rank[worstTier(b.batches)]-rank[worstTier(a.batches)]||a.n.localeCompare(b.n));
-  mats.forEach(m=>{ const wt=worstTier(m.batches); if(filter!=='ALL'&&wt!==filter) return;
+  mats.forEach(m=>{ const wt=worstTier(m.batches); if(filter!=='ALL'&&!m.batches.some(b=>b.tier===filter||(filter==='C'&&b.tier==='E'))) return;
     const tr=document.createElement('tr'); tr.className='mat-row';
     tr.innerHTML=`<td><span class="chev">▶</span></td><td class="mono">${esc(m.dc||m.c)}</td><td>${esc(m.n)}${m.nb==0?' <span class="tag Q">Belum ada stok</span>':''}</td><td>${m.nb}</td><td class="nw" style="font-size:12px">${inbRange(m)}</td><td><span class="badge ${wt}">${TIER_LABEL[wt]}</span></td><td>${fmt(m.rel)}</td><td>${fmt(m.quar+m.rej)}</td><td>${fmt(m.cons)}</td>`;
     tr.onclick=()=>toggleDetail(tr,m); tb.appendChild(tr); });
@@ -358,7 +359,7 @@ function renderCapacity(){
   $('kpiCap').textContent=flagged.length;
   $('cntCap').textContent=flagged.length?flagged.length:'';
   $('noteCap').innerHTML=PLAN.length
-    ? `<b>Proyeksi inbound:</b> ${PLAN.length} jadwal inbound aktif dihitung pada tanggal kedatangan. Stok dikurangi rencana pemakaian harian; puncak posisi pallet dihitung sesaat setelah inbound masuk, sebelum pemakaian hari tersebut. Posisi pallet selalu dibulatkan ke atas. Kolom rekomendasi membedakan tindakan untuk kondisi aktual dan risiko pada periode mendatang.`
+    ? `<b>Proyeksi inbound:</b> ${PLAN.length} jadwal inbound aktif dihitung pada tanggal kedatangan. Stok dikurangi pemakaian yang dapat dipenuhi dari batch layak pakai; stok expired tetap menempati pallet sampai ada pengeluaran aktual. Puncak posisi pallet dihitung sesaat setelah inbound masuk, sebelum pemakaian hari tersebut. Posisi pallet selalu dibulatkan ke atas. Kolom rekomendasi membedakan tindakan untuk kondisi aktual dan risiko pada periode mendatang.`
     : `<b>Posisi saat ini:</b> stok RELEASED + QUARANTINE dibagi kapasitas per pallet, lalu dibulatkan ke atas. Belum ada jadwal inbound masa depan; unggah jadwal tersebut agar sistem dapat menentukan periode overstock berikutnya.`;
   const order={OVERSTOCK:2,WARNING:1,SAFE:0};
   $('capBody').innerHTML=CAP.slice().sort((a,b)=>order[b.capacity_status]-order[a.capacity_status]||Number(b.utilization_pct)-Number(a.utilization_pct)||a.name.localeCompare(b.name)).map(r=>{
@@ -414,7 +415,7 @@ function buildCapacityForecast(){
       const pallets=Math.ceil(Math.max(0,qty)/cap);
       if(pallets>peak){ peak=pallets; peakDate=day; }
       if(!first&&pallets>limit) first=day;
-      qty=Math.max(0,qty-(RAW.daily[r.code]?.n[i]||0));
+      qty=Math.max(0,qty-(RAW.daily[r.code]?.m[i]||0));
     });
     output[r.code]={peakPallets:peak,peakDate,firstOverstock:first};
   });
@@ -448,7 +449,7 @@ function buildMonthlyCapacityForecast(){
     RAW.dates.forEach((day,i)=>{
       if(day.slice(-2)==='01') values[day]=Math.ceil(Math.max(0,qty)/cap);
       qty+=(inboundByCode[r.code]?.[day]||0);
-      qty=Math.max(0,qty-(RAW.daily[r.code]?.n[i]||0));
+      qty=Math.max(0,qty-(RAW.daily[r.code]?.m[i]||0));
     });
     byCode[r.code]=values;
   });
@@ -510,7 +511,7 @@ function toggleDetail(tr,m){
       <td class="mono per">${period(b.p1,b.p2)}</td>
       <td class="nw" style="${b.r<0?'color:var(--red);font-weight:700':''}">${fmt(b.r)}</td>
       <td><span class="badge ${b.tier}">${TIER_LABEL[b.tier]}</span></td></tr>`).join('');
-  td.innerHTML=`<div class="dscroll"><table><thead><tr><th>Batch</th><th>Inbound Date</th><th>Manufacturer</th><th>Exp</th><th>H-1</th><th>Estimasi Release QC</th><th>Release QC Aktual</th><th>Status</th><th>Qty Awal</th><th>Terpakai (proj.)</th><th>Periode Pakai</th><th>Sisa @${pfmt(RAW.dataEnd)}</th><th>Risiko</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  td.innerHTML=`<div class="dscroll"><table><thead><tr><th>Batch</th><th>Inbound Date</th><th>Manufacturer</th><th>Exp</th><th>H-1</th><th>Estimasi Release QC</th><th>Release QC Aktual</th><th>Status QC</th><th>Qty Awal</th><th>Terpakai (proj.)</th><th>Periode Pakai</th><th>Sisa @${pfmt(RAW.dataEnd)}</th><th>Risiko ED / Pasokan</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   dtr.appendChild(td); tr.after(dtr);
 }
 [['ALL','Semua'],['D','Kurang Stok'],['C','Expired'],['U','Tersisa'],['S','Habis Terpakai']].forEach(([k,l])=>{
