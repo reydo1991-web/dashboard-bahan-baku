@@ -426,7 +426,8 @@ function renderMonthlyCapacity(){
   const monthly=buildMonthlyCapacityForecast();
   if(!monthly||!monthly.monthStarts.length) return;
   const order={OVERSTOCK:2,WARNING:1,SAFE:0};
-  const rows=CAP.slice().sort((a,b)=>order[b.capacity_status]-order[a.capacity_status]||a.name.localeCompare(b.name));
+  const sclRank=code=>code==='11SCL-LOCAL'?0:code==='11SCL-IMPORT'?1:2;
+  const rows=CAP.slice().sort((a,b)=>sclRank(a.code)-sclRank(b.code)||order[b.capacity_status]-order[a.capacity_status]||a.name.localeCompare(b.name));
   let html='<thead><tr><th class="stk">Material</th><th class="c">Batas</th><th class="c">Saat ini<div class="sub">'+pfmt(RAW.cutoff)+'</div></th>';
   html+=monthly.monthStarts.map(day=>`<th class="c">${mLabel(day.slice(0,7))}<div class="sub">awal bulan</div></th>`).join('');
   html+='</tr></thead><tbody>';
