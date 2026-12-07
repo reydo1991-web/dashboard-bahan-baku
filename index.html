@@ -204,8 +204,15 @@ th{white-space:normal;line-height:1.25;}
   </div>
   <div class="section">
     <h2>Posisi Pallet Awal Bulan</h2>
-    <div class="note">Setiap kolom menunjukkan posisi pallet pada awal hari pertama bulan, sebelum inbound dan pemakaian pada hari tersebut diproses. Sel merah berarti posisi pallet melebihi batas maksimum material.</div>
+    <div class="note">Setiap kolom menunjukkan posisi pallet pada awal hari pertama bulan, sebelum inbound dan pemakaian pada hari tersebut diproses. Sel merah berarti posisi pallet melebihi batas maksimum material. Klik material untuk melihat rincian bulanan atau mingguan.</div>
     <div class="card dscroll"><table class="pm" id="capMonthly"></table></div>
+    <div class="pmctl" style="margin-top:14px">
+      <label for="capSel" style="font-size:12px;font-weight:700;color:var(--muted)">Detail material:</label>
+      <select id="capSel"></select>
+      <div class="filters" id="capGran" style="margin:0"></div>
+    </div>
+    <div class="note">Inbound dihitung sebagai stok fisik sejak tanggal kedatangan, termasuk yang masih QUARANTINE. Puncak pallet dihitung sesaat setelah inbound dan sebelum pemakaian pada hari yang sama. Selisih puncak dibandingkan dengan batas maksimum.</div>
+    <div class="card dscroll"><table class="pm" id="capDetail"></table></div>
   </div>
   </div>
   <div class="tabpane hidden" id="pane-po" role="tabpanel">
@@ -369,7 +376,9 @@ function renderCapacity(){
     const recommendation=warehouseRecommendation(r,f);
     return `<tr><td class="mono">${esc(r.code)}</td><td>${esc(r.name)}</td><td>${fmt1(r.qty_in_storage)}</td><td>${fmt1(r.units_per_pallet)}</td><td><b>${fmt(r.pallets_in_storage)}</b></td><td>${fmt(r.max_pallet_positions)}</td><td style="${variance>0?'color:var(--red);font-weight:700':''}">${variance>0?'+'+fmt(variance):fmt(variance)}</td><td>${Number(r.utilization_pct).toLocaleString('id-ID',{maximumFractionDigits:1})}%</td><td>${status}</td><td><b>${f.peakPallets==null?'—':fmt(f.peakPallets)}</b>${f.peakDate?`<div class="sub">${dfmt(f.peakDate)}</div>`:''}</td><td style="${f.firstOverstock?'color:var(--red);font-weight:700':''}">${f.firstOverstock?dfmt(f.firstOverstock):'—'}</td><td style="min-width:260px">${recommendation}</td></tr>`;
   }).join('')||'<tr><td colspan="12" style="color:var(--muted)">Data kapasitas belum tersedia.</td></tr>';
+  if(!CAP.some(r=>r.code===capCode)) capCode=capacityRows()[0]?.code||null;
   renderMonthlyCapacity();
+  renderCapacityDetail();
 }
 
 function warehouseRecommendation(row,forecast){
@@ -422,21 +431,26 @@ function buildCapacityForecast(){
   return output;
 }
 
+let capGran='m', capCode=null;
+function capacityRows(){
+  const order={OVERSTOCK:2,WARNING:1,SAFE:0};
+  const sclRank=code=>code==='11SCL-LOCAL'?0:code==='11SCL-IMPORT'?1:2;
+  return CAP.slice().sort((a,b)=>sclRank(a.code)-sclRank(b.code)||order[b.capacity_status]-order[a.capacity_status]||a.name.localeCompare(b.name));
+}
 function renderMonthlyCapacity(){
   const monthly=buildMonthlyCapacityForecast();
   if(!monthly||!monthly.monthStarts.length) return;
-  const order={OVERSTOCK:2,WARNING:1,SAFE:0};
-  const sclRank=code=>code==='11SCL-LOCAL'?0:code==='11SCL-IMPORT'?1:2;
-  const rows=CAP.slice().sort((a,b)=>sclRank(a.code)-sclRank(b.code)||order[b.capacity_status]-order[a.capacity_status]||a.name.localeCompare(b.name));
+  const rows=capacityRows();
   let html='<thead><tr><th class="stk">Material</th><th class="c">Batas</th><th class="c">Saat ini<div class="sub">'+pfmt(RAW.cutoff)+'</div></th>';
   html+=monthly.monthStarts.map(day=>`<th class="c">${mLabel(day.slice(0,7))}<div class="sub">awal bulan</div></th>`).join('');
   html+='</tr></thead><tbody>';
   rows.forEach(r=>{
     const values=monthly.byCode[r.code]||{}; const limit=Number(r.max_pallet_positions);
     const cell=(p,subtitle='')=>{ const over=p>limit, warning=!over&&p>=limit*.85; return `<td class="c${over?' bad':''}"${warning?' style="background:rgba(201,121,30,.14)"':''}><b>${fmt(p)}</b><div class="sub">/${fmt(limit)}${subtitle}</div></td>`; };
-    html+=`<tr><td class="stk"><span class="mono">${esc(r.code)}</span> ${esc(r.name)}</td><td class="c">${fmt(limit)}</td>${cell(values.current||0)}${monthly.monthStarts.map(day=>cell(values[day]||0)).join('')}</tr>`;
+    html+=`<tr class="pmrow${r.code===capCode?' sel':''}" data-c="${esc(r.code)}"><td class="stk"><span class="mono">${esc(r.code)}</span> ${esc(r.name)}</td><td class="c">${fmt(limit)}</td>${cell(values.current||0)}${monthly.monthStarts.map(day=>cell(values[day]||0)).join('')}</tr>`;
   });
   $('capMonthly').innerHTML=html+'</tbody>';
+  document.querySelectorAll('#capMonthly tr.pmrow').forEach(tr=>tr.onclick=()=>{ capCode=tr.dataset.c; renderMonthlyCapacity(); renderCapacityDetail(); $('capSel').scrollIntoView({behavior:'smooth',block:'center'}); });
 }
 
 function buildMonthlyCapacityForecast(){
@@ -455,6 +469,62 @@ function buildMonthlyCapacityForecast(){
     byCode[r.code]=values;
   });
   return {monthStarts,byCode};
+}
+
+function buildCapacityPeriods(code,gran){
+  const row=CAP.find(r=>r.code===code);
+  if(!row) return [];
+  const unitsPerPallet=Number(row.units_per_pallet), limit=Number(row.max_pallet_positions);
+  if(!(unitsPerPallet>0)) return [];
+  const incoming={};
+  PLAN.filter(p=>p.material_code===code).forEach(p=>{ incoming[p.expected_inbound_date]=(incoming[p.expected_inbound_date]||0)+Number(p.qty); });
+  const pallets=qty=>Math.ceil(Math.max(0,qty)/unitsPerPallet);
+  const periods=[]; let qty=Number(row.qty_in_storage), period=null;
+  RAW.dates.forEach((day,i)=>{
+    const key=gran==='w'?wkStart(day):day.slice(0,7);
+    if(!period||period.key!==key){
+      period={key,start:day,end:day,openQty:qty,openPallets:pallets(qty),inboundQty:0,inboundDays:0,usedQty:0,peak:pallets(qty),peakDate:day,firstOver:pallets(qty)>limit?day:null,closeQty:qty,closePallets:pallets(qty),limit};
+      periods.push(period);
+    }
+    period.end=day;
+    const inbound=incoming[day]||0;
+    if(inbound>0){ period.inboundQty+=inbound; period.inboundDays++; }
+    qty+=inbound;
+    const afterInbound=pallets(qty);
+    if(afterInbound>period.peak){ period.peak=afterInbound; period.peakDate=day; }
+    if(!period.firstOver&&afterInbound>limit) period.firstOver=day;
+    const used=Number(RAW.daily[code]?.m[i]||0);
+    period.usedQty+=used;
+    qty=Math.max(0,qty-used);
+    period.closeQty=qty;
+    period.closePallets=pallets(qty);
+  });
+  return periods;
+}
+
+function renderCapacityDetail(){
+  const rows=capacityRows(), sel=$('capSel');
+  if(!rows.length){ $('capDetail').innerHTML='<tbody><tr><td>Data kapasitas belum tersedia.</td></tr></tbody>'; return; }
+  if(!rows.some(r=>r.code===capCode)) capCode=rows[0].code;
+  sel.replaceChildren(...rows.map(r=>{ const option=document.createElement('option'); option.value=r.code; option.textContent=r.code+' — '+r.name; return option; }));
+  sel.value=capCode;
+  sel.onchange=()=>{ capCode=sel.value; renderMonthlyCapacity(); renderCapacityDetail(); };
+  if(!$('capGran').children.length){
+    [['m','Bulanan'],['w','Mingguan']].forEach(([key,label])=>{
+      const button=document.createElement('button'); button.className='fbtn'; button.type='button'; button.textContent=label;
+      button.onclick=()=>{ capGran=key; renderCapacityDetail(); };
+      $('capGran').appendChild(button);
+    });
+  }
+  [...$('capGran').children].forEach((button,i)=>button.classList.toggle('active',i===(capGran==='m'?0:1)));
+  const periods=buildCapacityPeriods(capCode,capGran);
+  let html='<thead><tr><th>Periode</th><th class="c">Posisi awal</th><th class="c">+ Inbound</th><th class="c">- Pemakaian</th><th class="c">Posisi akhir</th><th class="c">Puncak pallet</th><th class="c">Batas</th><th class="c">Selisih puncak</th><th>Overstock pertama</th><th>Status</th></tr></thead><tbody>';
+  periods.forEach(p=>{
+    const over=p.peak>p.limit, warning=!over&&p.peak>=p.limit*.85, excess=p.peak-p.limit;
+    const status=over?'<span class="badge D">Overstock</span>':warning?'<span class="badge U">Waspada</span>':'<span class="badge S">Aman</span>';
+    html+=`<tr${over?' style="background:rgba(178,58,58,.07)"':''}><td class="nw"><b>${capGran==='m'?mLabel(p.key):pfmt(p.start)+' – '+pfmt(p.end)}</b><div class="sub">${pfmt(p.start)} s.d ${pfmt(p.end)}</div></td><td class="c"><b>${fmt(p.openPallets)}</b><div class="sub">${fmt1(p.openQty)} unit</div></td><td class="c">${p.inboundQty?'+'+fmt1(p.inboundQty):'—'}${p.inboundDays?'<div class="sub">'+p.inboundDays+' hari inbound</div>':''}</td><td class="c">${p.usedQty?'-'+fmt1(p.usedQty):'—'}</td><td class="c"><b>${fmt(p.closePallets)}</b><div class="sub">${fmt1(p.closeQty)} unit</div></td><td class="c${over?' bad':''}"><b>${fmt(p.peak)}</b><div class="sub">${pfmt(p.peakDate)}</div></td><td class="c">${fmt(p.limit)}</td><td class="c${over?' bad':''}">${excess>0?'+':''}${fmt(excess)}</td><td class="nw">${p.firstOver?dfmt(p.firstOver):'—'}</td><td>${status}</td></tr>`;
+  });
+  $('capDetail').innerHTML=html+'</tbody>';
 }
 
 // ---------- kebutuhan vs stok per periode ----------
