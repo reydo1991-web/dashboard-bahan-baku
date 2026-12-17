@@ -118,9 +118,6 @@ th{white-space:normal;line-height:1.25;}
 .pmctl select{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px;min-width:280px;}
 .scenario-title{font-size:14px;margin:14px 0 6px;}
 .scenario-note{font-size:12px;color:var(--muted);margin:0 0 8px;line-height:1.5;}
-.pm .sim-lines{line-height:1.5;min-width:100px;}
-.pm .sim-lines .ready{color:var(--amber);}
-.pm .sim-lines .plan{color:var(--teal);}
 .purchase-detail{margin:0 0 12px;}
 .purchase-detail .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:10px;}
 .purchase-detail .item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0;}
@@ -181,11 +178,8 @@ th{white-space:normal;line-height:1.25;}
   <div class="tabpane" id="pane-mm" role="tabpanel">
   <div class="section">
     <div class="note" id="noteMovingIntro"></div>
-    <h2>📅 Kebutuhan Pemakaian vs Stok Tersedia per Periode</h2>
-    <div class="note" id="notePm"></div>
-    <div class="card"><table class="pm" id="pmMatrix"></table></div>
     <div class="pmctl" style="margin-top:14px">
-      <label for="pmSel" style="font-size:12px;font-weight:700;color:var(--muted)">Detail material:</label>
+      <label for="pmSel" style="font-size:12px;font-weight:700;color:var(--muted)">Pilih material:</label>
       <select id="pmSel"></select>
       <div class="filters" id="pmGran" style="margin:0"></div>
     </div>
@@ -634,21 +628,11 @@ const mLabel=k=>{ const [y,m]=k.split('-'); return new Date(Date.UTC(+y,+m-1,1))
 const pLabel=(g,gran)=> gran==='w' ? pfmt(g.start).slice(0,5)+' – '+pfmt(g.end).slice(0,5) : mLabel(g.key);
 function renderPeriods(){
   if(!RAW||!RAW.daily) return;
-  $('notePm').innerHTML=`<b>Dua simulasi:</b> <span style="color:var(--amber)">Stok gudang</span> memakai RELEASED dan QUARANTINE yang sudah ada; QUARANTINE tersedia setelah inbound + lead time QC. <span style="color:var(--teal)">+ Inbound</span> menambahkan rencana kedatangan masa depan setelah lead time QC. Keduanya memakai kebutuhan harian yang sama. Klik material untuk melihat rincian bulanan atau mingguan.`;
   const mats=RAW.materials.slice().sort((a,b)=>b.cons-a.cons||a.n.localeCompare(b.n));
   if(!pmCode||!RAW.daily[pmCode]) pmCode=mats[0].c;
   const sel=$('pmSel'); if(!sel.options.length){ mats.forEach(m=>{ const o=document.createElement('option'); o.value=m.c; o.textContent=(m.dc||m.c)+' — '+m.n; sel.appendChild(o); }); sel.onchange=()=>{ pmCode=sel.value; renderPeriods(); }; }
   sel.value=pmCode;
   if(!$('pmGran').children.length){ [['m','Bulanan'],['w','Mingguan']].forEach(([k,l])=>{ const b=document.createElement('button'); b.className='fbtn'+(k===pmGran?' active':''); b.textContent=l; b.onclick=()=>{ pmGran=k; document.querySelectorAll('#pmGran .fbtn').forEach(x=>x.classList.remove('active')); b.classList.add('active'); renderPeriods(); }; $('pmGran').appendChild(b); }); }
-  // matriks bulanan semua material
-  const gm={},gr={}; mats.forEach(m=>{gm[m.c]=groupPeriods(m.c,'m');gr[m.c]=groupPeriods(m.c,'m',WAREHOUSE);});
-  const head=gm[mats[0].c];
-  let html='<thead><tr><th class="stk">Material</th>'+head.map(g=>`<th class="c">${mLabel(g.key)}<div class="sub">butuh · kurang</div></th>`).join('')+'<th class="c">Total butuh</th><th class="c">Kurang stok gudang</th><th class="c">Kurang + inbound</th></tr></thead><tbody>';
-  mats.forEach(m=>{ const gs=gm[m.c],rs=gr[m.c]; const tn=gs.reduce((s,g)=>s+g.need,0), ts=gs.reduce((s,g)=>s+g.short,0),tr=rs.reduce((s,g)=>s+g.short,0);
-    html+=`<tr class="pmrow${m.c===pmCode?' sel':''}" data-c="${esc(m.c)}"><td class="stk"><span class="mono">${esc(m.dc||m.c)}</span> ${esc(m.n)}</td>`+gs.map((g,i)=>{const rr=rs[i],bad=g.short>0.01;
-      return `<td class="c${bad?' bad':''}"><div class="sim-lines"><b>Butuh ${g.need>0.01?nfmt(g.need):'—'}</b><div class="ready">Gudang kurang ${rr.short>0.01?nfmt(rr.short):'0'}</div><div class="plan">+ Inbound kurang ${bad?nfmt(g.short):'0'}</div></div></td>`;}).join('')+`<td class="c"><b>${nfmt(tn)}</b></td><td class="c" style="${tr>0.01?'color:var(--amber);font-weight:700':''}">${nfmt(tr)}</td><td class="c${ts>0.01?' bad':''}"><b>${nfmt(ts)}</b></td></tr>`; });
-  $('pmMatrix').innerHTML=html+'</tbody>';
-  document.querySelectorAll('#pmMatrix tr.pmrow').forEach(tr=>tr.onclick=()=>{ pmCode=tr.dataset.c; renderPeriods(); $('pmSel').scrollIntoView({behavior:'smooth',block:'center'}); });
   // detail per periode
   const m=RAW.materials.find(x=>x.c===pmCode); const gs=groupPeriods(pmCode,pmGran);
   const ready=groupPeriods(pmCode,pmGran,WAREHOUSE);
