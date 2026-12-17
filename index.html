@@ -116,6 +116,11 @@ th{white-space:normal;line-height:1.25;}
 .pm tr.tot td{font-weight:700;border-top:2px solid var(--line);}
 .pmctl{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 12px;}
 .pmctl select{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px;min-width:280px;}
+.scenario-title{font-size:14px;margin:14px 0 6px;}
+.scenario-note{font-size:12px;color:var(--muted);margin:0 0 8px;line-height:1.5;}
+.pm .sim-lines{line-height:1.5;min-width:100px;}
+.pm .sim-lines .ready{color:var(--amber);}
+.pm .sim-lines .plan{color:var(--teal);}
 .purchase-detail{margin:0 0 12px;}
 .purchase-detail .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:10px;}
 .purchase-detail .item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0;}
@@ -185,6 +190,11 @@ th{white-space:normal;line-height:1.25;}
       <div class="filters" id="pmGran" style="margin:0"></div>
     </div>
     <div id="purchaseDetail" class="purchase-detail" aria-live="polite"></div>
+    <h3 class="scenario-title">Simulasi 1 · Seluruh stok saat ini di gudang</h3>
+    <p class="scenario-note">RELEASED siap dipakai; QUARANTINE diproyeksikan siap pada inbound + lead time QC material. Tidak memasukkan rencana kedatangan masa depan.</p>
+    <div class="card"><table class="pm" id="pmReadyDetail"></table></div>
+    <h3 class="scenario-title">Simulasi 2 · Stok gudang + rencana kedatangan</h3>
+    <p class="scenario-note">Menambahkan inbound PLANNED/CONFIRMED; stok baru diproyeksikan siap setelah lead time QC material.</p>
     <div class="card"><table class="pm" id="pmDetail"></table></div>
   </div>
   </div>
@@ -289,7 +299,8 @@ function compute(stock, cons, S, mats, plans, leadTimes){
     const pool=[];
     rel.forEach(r=>pool.push({r,st:'R',avail:cutoff}));
     qua.forEach(r=>{
-      const estimated=r.qc_estimated_release_date;
+      const lead=leadByCode[code];
+      const estimated=r.inbound_date&&Number.isFinite(lead)?addDays(r.inbound_date,lead):r.qc_estimated_release_date;
       if(estimated) pool.push({r,st:'Q',avail:(estimated>cutoff?estimated:cutoff)});
     });
     planned.forEach(p=>{ const lead=leadByCode[code]; if(p.expected_inbound_date&&lead>0){ const estimated=addDays(p.expected_inbound_date,lead); pool.push({r:{code,name:mname[code]||name,status:'QUARANTINE',batch:`Rencana inbound ${p.reference_no||p.expected_inbound_date}`,manufacturer:null,inbound_date:p.expected_inbound_date,exp_date:null,qty:Number(p.qty),qc_estimated_release_date:estimated,plannedInbound:true},st:'Q',avail:(estimated>cutoff?estimated:cutoff)}); } });
@@ -297,12 +308,12 @@ function compute(stock, cons, S, mats, plans, leadTimes){
     pool.forEach(p=>{ p.remaining=Number(p.r.qty); p.used=0; p.p1=null; p.p2=null; p.th=p.r.exp_date?subMonth(p.r.exp_date):null; });
     let unmet=0,u1=null,u2=null; const series=consBy[code]||{};
     const D={n:[],m:[],a0:[],a1:[],qr:[],rk:[]};
-    const availNow=day=>pool.reduce((s,p)=>s+(p.avail<=day?p.remaining:0),0);
+    const availNow=day=>pool.reduce((s,p)=>s+(p.avail<=day&&(!p.r.exp_date||p.r.exp_date>=day)?p.remaining:0),0);
     dates.forEach(day=>{
       let dem=series[day]||0; const need=dem; const a0=availNow(day);
       if(dem>0){
         for(const p of pool){
-          if(dem<=0) break; if(p.avail>day||p.remaining<=0) continue;
+          if(dem<=0) break; if(p.avail>day||p.remaining<=0||(p.r.exp_date&&p.r.exp_date<day)) continue;
           const t=Math.min(p.remaining,dem); p.remaining-=t; p.used+=t; dem-=t;
           if(!p.p1) p.p1=day; p.p2=day;
         }
@@ -340,7 +351,7 @@ function compute(stock, cons, S, mats, plans, leadTimes){
 
 // ---------- render ----------
 let RAW=null, S=null, matMap={}, filter='ALL';
-let CAP=null, PLAN=[], READY={}, LEAD={};
+let CAP=null, PLAN=[], WAREHOUSE=null, LEAD={};
 function worstTier(bs){ let w='S'; bs.forEach(b=>{ if(rank[b.tier]>rank[w]) w=b.tier; }); return w; }
 function setLabels(){
   const A=dfmt(RAW.cutoff), B=dfmt(RAW.dataEnd), P1=dfmt(RAW.planStart), P2=dfmt(RAW.planEnd);
@@ -590,30 +601,30 @@ function readyPeriods(code,gran){
   return groups;
 }
 function renderPurchaseDetail(code){
-  const F=READY[code]; if(!F){ $('purchaseDetail').innerHTML=''; return; }
+  const D=WAREHOUSE?.daily[code]; if(!D){ $('purchaseDetail').innerHTML=''; return; }
+  const material=WAREHOUSE.materials.find(m=>m.c===code);
+  const firstShort=RAW.dates.find((day,i)=>D.n[i]-D.m[i]>0.01);
   const lead=LEAD[code];
-  const target=F.firstShort&&Number.isFinite(lead)?addDays(F.firstShort,-lead):null;
+  const target=firstShort&&Number.isFinite(lead)?addDays(firstShort,-lead):null;
   const po=PLAN.filter(p=>p.material_code===code&&p.expected_inbound_date>=RAW.cutoff)
     .sort((a,b)=>a.expected_inbound_date.localeCompare(b.expected_inbound_date))[0];
   const poReady=po&&Number.isFinite(lead)?addDays(po.expected_inbound_date,lead):null;
   const gap=po&&target?daysBetween(target,po.expected_inbound_date):null;
-  const depletion=F.initial<=0.01?'Tidak ada stok ready':F.exhaustion?dfmt(F.exhaustion):'Belum habis';
-  const depletionNote=F.initial<=0.01?'Perlu pasokan untuk kebutuhan berikutnya':F.exhaustion?
-    `Dari ${nfmt(F.initial)} unit stok RELEASED awal · ${F.exhaustionReason}`:
-    `Stok ready awal masih tersisa hingga ${dfmt(RAW.dataEnd)}`;
-  const status=!F.firstShort?'Stok ready awal menutup seluruh rencana pemakaian pada periode ini.':
-    !po?'Belum ada jadwal PO aktif setelah awal proyeksi untuk menutup kebutuhan pertama yang tidak tercukupi stok ready.':
+  const depletion=firstShort?dfmt(firstShort):'Belum kurang';
+  const depletionNote=`Stok awal gudang: ${nfmt(material.rel)} RELEASED + ${nfmt(material.quar)} QUARANTINE`;
+  const status=!firstShort?'Stok gudang saat ini menutup seluruh rencana pemakaian pada periode ini.':
+    !po?'Belum ada jadwal PO aktif setelah awal proyeksi untuk menutup kebutuhan pertama yang tidak tercukupi stok gudang.':
     gap>0?`Jadwal PO tiba ${gap} hari setelah target kedatangan. Periksa juga stok QUARANTINE pada tabel proyeksi di bawah.`:
     `Jadwal PO tiba ${Math.abs(gap)} hari ${gap<0?'sebelum':'tepat pada'} target kedatangan; ketersediaan proyeksi mengikuti masa QC.`;
   $('purchaseDetail').innerHTML=`<div class="grid">
-    <div class="item warn"><div class="label">${F.exhaustionReason==='ED'?'Stok ready saat ini tidak tersedia lagi sejak':'Stok ready saat ini diperkirakan habis'}</div><div class="value">${depletion}</div><div class="sub">${depletionNote}</div></div>
-    <div class="item"><div class="label">Target barang tiba di gudang</div><div class="value">${target?dfmt(target):'—'}</div><div class="sub">${F.firstShort?`Agar siap pakai ${dfmt(F.firstShort)}${Number.isFinite(lead)?` · QC ${fmt(lead)} hari`:' · lead time QC belum tersedia'}`:'Belum ada kebutuhan yang melampaui stok ready'}</div></div>
+    <div class="item warn"><div class="label">Kebutuhan mulai melampaui stok gudang</div><div class="value">${depletion}</div><div class="sub">${depletionNote}</div></div>
+    <div class="item"><div class="label">Target barang tiba di gudang</div><div class="value">${target?dfmt(target):'—'}</div><div class="sub">${firstShort?`Agar siap pakai ${dfmt(firstShort)}${Number.isFinite(lead)?` · QC ${fmt(lead)} hari`:' · lead time QC belum tersedia'}`:'Belum ada kebutuhan yang melampaui stok gudang'}</div></div>
     <div class="item${gap>0?' bad':''}"><div class="label">Kedatangan PO terdekat</div><div class="value">${po?dfmt(po.expected_inbound_date):'Belum terjadwal'}</div><div class="sub">${po?`${nfmt(po.qty)} unit · ${esc(po.status)}${po.reference_no?' · '+esc(po.reference_no):''}`:'PLANNED / CONFIRMED'}</div></div>
-    <div class="item"><div class="label">Kebutuhan pertama yang melampaui stok ready</div><div class="value">${F.firstShort?dfmt(F.firstShort):'—'}</div><div class="sub">${F.firstShort?'PO diproyeksikan siap '+(poReady?dfmt(poReady):'setelah QC'):'Hingga akhir rencana pemakaian'}</div></div>
-  </div><div class="summary"><strong>Dampak pada Moving Material:</strong> ${status} Kolom stok ready awal di bawah mensimulasikan batch RELEASED yang ada sekarang secara terpisah, tanpa pasokan baru; batch yang melewati ED dikeluarkan. Kolom stok tersedia tetap memasukkan proyeksi rilis QUARANTINE dan inbound setelah lead time QC.</div>`;
+    <div class="item"><div class="label">Kebutuhan pertama yang tidak tertutup stok gudang</div><div class="value">${firstShort?dfmt(firstShort):'—'}</div><div class="sub">${firstShort?'PO diproyeksikan siap '+(poReady?dfmt(poReady):'setelah QC'):'Hingga akhir rencana pemakaian'}</div></div>
+  </div><div class="summary"><strong>Dampak pada Moving Material:</strong> ${status} Simulasi 1 memakai stok RELEASED dan QUARANTINE yang sudah ada di gudang; QUARANTINE tersedia secara proyeksi setelah lead time QC. Simulasi 2 menambahkan rencana inbound masa depan setelah lead time QC.</div>`;
 }
-function groupPeriods(code,gran){
-  const D=RAW.daily[code], ds=RAW.dates, groups=[]; let cur=null;
+function groupPeriods(code,gran,data=RAW){
+  const D=data.daily[code], ds=data.dates, groups=[]; let cur=null;
   ds.forEach((day,i)=>{ const key=gran==='w'?wkStart(day):day.slice(0,7);
     if(!cur||cur.key!==key){ const first=groups.length===0; cur={key,start:day,end:day,open:first?D.a0[i]-D.qr[i]:D.a1[i-1],qcin:D.qr[i],need:0,met:0,risk:0,close:0}; groups.push(cur); } else cur.qcin+=D.qr[i];
     cur.end=day; cur.need+=D.n[i]; cur.met+=D.m[i]; cur.risk+=D.rk[i]; cur.close=D.a1[i]; });
@@ -623,30 +634,33 @@ const mLabel=k=>{ const [y,m]=k.split('-'); return new Date(Date.UTC(+y,+m-1,1))
 const pLabel=(g,gran)=> gran==='w' ? pfmt(g.start).slice(0,5)+' – '+pfmt(g.end).slice(0,5) : mLabel(g.key);
 function renderPeriods(){
   if(!RAW||!RAW.daily) return;
-  $('notePm').innerHTML=`<b>Cara baca:</b> <b>Stok tersedia awal</b> = stok yang telah tersedia di akhir periode sebelumnya. <b>+ Rilis QC dalam periode</b> = stok QUARANTINE atau inbound rencana yang diproyeksikan tersedia pada inbound + lead time QC per material; rilis pada hari pertama dicatat di kolom ini agar tidak tersembunyi dalam stok awal. Periksa apakah tanggal estimasi tersebut lebih awal dari tanggal kebutuhan. <b>Kebutuhan</b> = rencana pemakaian pada periode tersebut. <b>Terpenuhi</b> = bagian kebutuhan yang tertutup stok (FEFO). <b>Kurang</b> = kebutuhan yang tidak tertutup stok yang ada. Periode pertama dimulai dari ${dfmt(RAW.cutoff)}. Sel <span style="background:rgba(178,58,58,.2);padding:0 5px;border-radius:4px">merah</span> = ada kekurangan pada periode itu.`;
+  $('notePm').innerHTML=`<b>Dua simulasi:</b> <span style="color:var(--amber)">Stok gudang</span> memakai RELEASED dan QUARANTINE yang sudah ada; QUARANTINE tersedia setelah inbound + lead time QC. <span style="color:var(--teal)">+ Inbound</span> menambahkan rencana kedatangan masa depan setelah lead time QC. Keduanya memakai kebutuhan harian yang sama. Klik material untuk melihat rincian bulanan atau mingguan.`;
   const mats=RAW.materials.slice().sort((a,b)=>b.cons-a.cons||a.n.localeCompare(b.n));
   if(!pmCode||!RAW.daily[pmCode]) pmCode=mats[0].c;
   const sel=$('pmSel'); if(!sel.options.length){ mats.forEach(m=>{ const o=document.createElement('option'); o.value=m.c; o.textContent=(m.dc||m.c)+' — '+m.n; sel.appendChild(o); }); sel.onchange=()=>{ pmCode=sel.value; renderPeriods(); }; }
   sel.value=pmCode;
   if(!$('pmGran').children.length){ [['m','Bulanan'],['w','Mingguan']].forEach(([k,l])=>{ const b=document.createElement('button'); b.className='fbtn'+(k===pmGran?' active':''); b.textContent=l; b.onclick=()=>{ pmGran=k; document.querySelectorAll('#pmGran .fbtn').forEach(x=>x.classList.remove('active')); b.classList.add('active'); renderPeriods(); }; $('pmGran').appendChild(b); }); }
   // matriks bulanan semua material
-  const gm={}; mats.forEach(m=>gm[m.c]=groupPeriods(m.c,'m'));
+  const gm={},gr={}; mats.forEach(m=>{gm[m.c]=groupPeriods(m.c,'m');gr[m.c]=groupPeriods(m.c,'m',WAREHOUSE);});
   const head=gm[mats[0].c];
-  let html='<thead><tr><th class="stk">Material</th>'+head.map(g=>`<th class="c">${mLabel(g.key)}<div class="sub">butuh / stok</div></th>`).join('')+'<th class="c">Total butuh</th><th class="c">Total kurang</th></tr></thead><tbody>';
-  mats.forEach(m=>{ const gs=gm[m.c]; const tn=gs.reduce((s,g)=>s+g.need,0), ts=gs.reduce((s,g)=>s+g.short,0);
-    html+=`<tr class="pmrow${m.c===pmCode?' sel':''}" data-c="${esc(m.c)}"><td class="stk"><span class="mono">${esc(m.dc||m.c)}</span> ${esc(m.n)}</td>`+gs.map(g=>{ const bad=g.short>0.01;
-      return g.need<=0.01?`<td class="c" style="color:var(--muted)">—<div class="sub">stok ${nfmt(g.avail)}</div></td>`:`<td class="c${bad?' bad':''}"><b>${nfmt(g.need)}</b><div class="sub">stok ${nfmt(g.avail)}</div></td>`; }).join('')+`<td class="c"><b>${nfmt(tn)}</b></td><td class="c${ts>0.01?' bad':''}"><b>${ts>0.01?nfmt(ts):'0'}</b></td></tr>`; });
+  let html='<thead><tr><th class="stk">Material</th>'+head.map(g=>`<th class="c">${mLabel(g.key)}<div class="sub">butuh · kurang</div></th>`).join('')+'<th class="c">Total butuh</th><th class="c">Kurang stok gudang</th><th class="c">Kurang + inbound</th></tr></thead><tbody>';
+  mats.forEach(m=>{ const gs=gm[m.c],rs=gr[m.c]; const tn=gs.reduce((s,g)=>s+g.need,0), ts=gs.reduce((s,g)=>s+g.short,0),tr=rs.reduce((s,g)=>s+g.short,0);
+    html+=`<tr class="pmrow${m.c===pmCode?' sel':''}" data-c="${esc(m.c)}"><td class="stk"><span class="mono">${esc(m.dc||m.c)}</span> ${esc(m.n)}</td>`+gs.map((g,i)=>{const rr=rs[i],bad=g.short>0.01;
+      return `<td class="c${bad?' bad':''}"><div class="sim-lines"><b>Butuh ${g.need>0.01?nfmt(g.need):'—'}</b><div class="ready">Gudang kurang ${rr.short>0.01?nfmt(rr.short):'0'}</div><div class="plan">+ Inbound kurang ${bad?nfmt(g.short):'0'}</div></div></td>`;}).join('')+`<td class="c"><b>${nfmt(tn)}</b></td><td class="c" style="${tr>0.01?'color:var(--amber);font-weight:700':''}">${nfmt(tr)}</td><td class="c${ts>0.01?' bad':''}"><b>${nfmt(ts)}</b></td></tr>`; });
   $('pmMatrix').innerHTML=html+'</tbody>';
   document.querySelectorAll('#pmMatrix tr.pmrow').forEach(tr=>tr.onclick=()=>{ pmCode=tr.dataset.c; renderPeriods(); $('pmSel').scrollIntoView({behavior:'smooth',block:'center'}); });
   // detail per periode
   const m=RAW.materials.find(x=>x.c===pmCode); const gs=groupPeriods(pmCode,pmGran);
-  const ready=readyPeriods(pmCode,pmGran);
+  const ready=groupPeriods(pmCode,pmGran,WAREHOUSE);
   renderPurchaseDetail(pmCode);
   const T=gs.reduce((a,g)=>({n:a.n+g.need,m:a.m+g.met,s:a.s+g.short,q:a.q+g.qcin,r:a.r+g.risk}),{n:0,m:0,s:0,q:0,r:0});
-  let d=`<thead><tr><th>Periode</th><th class="c">Stok tersedia awal</th><th class="c">+ Rilis QC dalam periode</th><th class="c">Kebutuhan</th><th class="c">Terpenuhi</th><th class="c">Kurang</th><th class="c">Stok akhir</th><th class="c">Stok ready awal</th><th class="c">Terpakai dari stok ready awal</th><th class="c">Sisa stok ready awal</th><th class="c">Sisa saat H-1 (risiko expired)</th><th>Status</th></tr></thead><tbody>`;
-  gs.forEach((g,i)=>{ const bad=g.short>0.01, none=g.need<=0.01, r=ready[i];
-    d+=`<tr${bad?' style="background:rgba(178,58,58,.07)"':''}><td class="nw"><b>${pLabel(g,pmGran)}</b>${pmGran==='w'?'':`<div class="sub">${pfmt(g.start)} s.d ${pfmt(g.end)}</div>`}</td><td class="c">${nfmt(g.open)}</td><td class="c">${g.qcin>0.01?'+'+nfmt(g.qcin):'—'}</td><td class="c"><b>${none?'—':nfmt(g.need)}</b></td><td class="c">${none?'—':nfmt(g.met)}</td><td class="c" style="${bad?'color:var(--red);font-weight:700':''}">${bad?nfmt(g.short):'—'}</td><td class="c">${nfmt(g.close)}</td><td class="c">${nfmt(r.open)}</td><td class="c">${r.used>0.01?nfmt(r.used):'—'}</td><td class="c">${nfmt(r.close)}${r.expired>0.01?`<div class="sub">${nfmt(r.expired)} ED</div>`:''}</td><td class="c" style="${g.risk>0.01?'color:var(--red);font-weight:700':''}">${g.risk>0.01?nfmt(g.risk):'—'}</td><td>${none?'<span class="tag">Tanpa pemakaian</span>':bad?'<span class="badge D">Kurang</span>':'<span class="badge S">Cukup</span>'}</td></tr>`; });
-  d+=`<tr class="tot"><td>Total ${esc(m?m.n:'')}</td><td class="c">—</td><td class="c">${T.q>0.01?'+'+nfmt(T.q):'—'}</td><td class="c">${nfmt(T.n)}</td><td class="c">${nfmt(T.m)}</td><td class="c" style="${T.s>0.01?'color:var(--red)':''}">${T.s>0.01?nfmt(T.s):'0'}</td><td class="c">—</td><td class="c">${nfmt(READY[pmCode].initial)}</td><td class="c">${nfmt(ready.reduce((s,g)=>s+g.used,0))}</td><td class="c">${nfmt(ready[ready.length-1]?.close||0)}</td><td class="c" style="${T.r>0.01?'color:var(--red)':''}">${T.r>0.01?nfmt(T.r):'—'}</td><td></td></tr></tbody>`;
+  let rd='<thead><tr><th>Periode</th><th class="c">Stok tersedia awal</th><th class="c">+ Rilis QC stok gudang</th><th class="c">Kebutuhan</th><th class="c">Terpenuhi</th><th class="c">Kurang</th><th class="c">Stok akhir</th><th>Status</th></tr></thead><tbody>';
+  ready.forEach((r,i)=>{const g=gs[i],bad=r.short>0.01;rd+=`<tr${bad?' style="background:rgba(201,121,30,.1)"':''}><td><b>${pLabel(g,pmGran)}</b><div class="sub">${pfmt(g.start)} s.d ${pfmt(g.end)}</div></td><td class="c">${nfmt(r.open)}</td><td class="c">${r.qcin>0.01?'+'+nfmt(r.qcin):'—'}</td><td class="c">${g.need>0.01?nfmt(g.need):'—'}</td><td class="c">${r.met>0.01?nfmt(r.met):'—'}</td><td class="c" style="${bad?'color:var(--amber);font-weight:700':''}">${bad?nfmt(r.short):'—'}</td><td class="c">${nfmt(r.close)}</td><td>${g.need<=0.01?'<span class="tag">Tanpa pemakaian</span>':bad?'<span class="badge U">Kurang</span>':'<span class="badge S">Cukup</span>'}</td></tr>`;});
+  rd+=`<tr class="tot"><td>Total ${esc(m?m.n:'')}</td><td></td><td class="c">${nfmt(ready.reduce((s,g)=>s+g.qcin,0))}</td><td class="c">${nfmt(T.n)}</td><td class="c">${nfmt(ready.reduce((s,g)=>s+g.met,0))}</td><td class="c">${nfmt(ready.reduce((s,g)=>s+g.short,0))}</td><td></td><td></td></tr></tbody>`;
+  $('pmReadyDetail').innerHTML=rd;
+  let d='<thead><tr><th>Periode</th><th class="c">Stok tersedia awal</th><th class="c">+ Rilis QC</th><th class="c">Kebutuhan</th><th class="c">Terpenuhi</th><th class="c">Kurang</th><th class="c">Stok akhir</th><th class="c">Sisa saat H-1 (risiko expired)</th><th>Status</th></tr></thead><tbody>';
+  gs.forEach(g=>{const bad=g.short>0.01;d+=`<tr${bad?' style="background:rgba(178,58,58,.07)"':''}><td><b>${pLabel(g,pmGran)}</b><div class="sub">${pfmt(g.start)} s.d ${pfmt(g.end)}</div></td><td class="c">${nfmt(g.open)}</td><td class="c">${g.qcin>0.01?'+'+nfmt(g.qcin):'—'}</td><td class="c">${g.need>0.01?nfmt(g.need):'—'}</td><td class="c">${g.met>0.01?nfmt(g.met):'—'}</td><td class="c" style="${bad?'color:var(--red);font-weight:700':''}">${bad?nfmt(g.short):'—'}</td><td class="c">${nfmt(g.close)}</td><td class="c">${g.risk>0.01?nfmt(g.risk):'—'}</td><td>${g.need<=0.01?'<span class="tag">Tanpa pemakaian</span>':bad?'<span class="badge D">Kurang</span>':'<span class="badge S">Cukup</span>'}</td></tr>`;});
+  d+=`<tr class="tot"><td>Total ${esc(m?m.n:'')}</td><td></td><td class="c">${nfmt(T.q)}</td><td class="c">${nfmt(T.n)}</td><td class="c">${nfmt(T.m)}</td><td class="c">${nfmt(T.s)}</td><td></td><td class="c">${nfmt(T.r)}</td><td></td></tr></tbody>`;
   $('pmDetail').innerHTML=d;
 }
 function inbRange(m){ const d=m.batches.map(b=>b.i).filter(Boolean).sort(); if(!d.length) return '—'; return d[0]===d[d.length-1]?dfmt(d[0]):dfmt(d[0])+' – '+dfmt(d[d.length-1]); }
@@ -689,7 +703,7 @@ async function loadData(){
     const [stock,cons,mats,caps,plans,leadTimes]=await Promise.all([ fetchAll('v_stock_batches_qc','code,name,status,batch,manufacturer,mfg_date,exp_date,qty,inbound_date,qc_release_actual_date,qc_estimated_release_date,fefo_eligible'), fetchAll('consumption_daily','code,day,qty'), fetchAll('materials','code,display_code,name,sort_order'), fetchAll('v_material_pallet_positions','code,name,qty_in_storage,units_per_pallet,pallets_in_storage,max_pallet_positions,pallet_variance,utilization_pct,capacity_status'), fetchAll('planned_inbounds','material_code,expected_inbound_date,qty,status,reference_no'), fetchAll('qc_lead_times','material_code,qc_lead_time_days') ]);
     if(!stock.length) throw new Error('Data stok kosong atau akun ini tidak memiliki akses (hanya email @satoriagroup.co.id).');
     RAW=compute(stock,cons,S,mats,plans,leadTimes);
-    READY=buildReadyForecast(stock);
+    WAREHOUSE=compute(stock,cons,S,mats,[],leadTimes);
     LEAD=Object.fromEntries(leadTimes.map(r=>[r.material_code,Number(r.qc_lead_time_days)]));
     CAP=caps; PLAN=plans.filter(p=>p.status==='PLANNED'||p.status==='CONFIRMED');
     matMap={}; RAW.materials.forEach(m=>matMap[m.c]=Object.assign({batches:[]},m)); RAW.batches.forEach(b=>matMap[b.c].batches.push(b));
